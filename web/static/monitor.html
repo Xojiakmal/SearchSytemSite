@@ -1,0 +1,151 @@
+<!DOCTYPE html>
+<html lang="uz">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Monitoring — SearchingSystem</title>
+  <link rel="stylesheet" href="/static/styles.css">
+  <style>
+    .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: .8rem; margin-bottom: 1.5rem; }
+    .stat { padding: .9rem 1rem; }
+    .stat .v { font-size: 1.6rem; font-weight: 700; font-variant-numeric: tabular-nums; }
+    .stat .l { color: var(--muted); font-size: .82rem; }
+    .stat.bad .v { color: var(--err); } .stat.good .v { color: var(--ok); }
+    section { margin-bottom: 1.8rem; }
+    table { width: 100%; border-collapse: collapse; font-size: .86rem; }
+    th, td { text-align: left; padding: .45rem .6rem; border-bottom: 1px solid var(--border); vertical-align: top; }
+    th { color: var(--muted); font-weight: 500; }
+    .tablecard { padding: .4rem .6rem; overflow-x: auto; }
+    .checks-row { display: flex; flex-wrap: wrap; gap: .5rem; }
+    .check { padding: .3rem .7rem; border-radius: 99px; font-size: .85rem; background: var(--ok-soft); color: var(--ok); }
+    .check.off { background: var(--err-soft); color: var(--err); }
+    .bars { display: flex; align-items: flex-end; gap: 2px; height: 70px; padding: .6rem; }
+    .bars span { flex: 1; background: var(--accent); border-radius: 2px 2px 0 0; min-height: 1px; opacity: .8; }
+    .login { max-width: 420px; margin: 3rem auto; padding: 1.4rem; display: grid; gap: .8rem; }
+    .lvl-ERROR, .lvl-error { color: var(--err); }
+    .lvl-WARNING, .lvl-warning { color: var(--warn); }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="/"><span class="logo" aria-hidden="true"><svg viewBox="0 0 32 32"><rect width="32" height="32" rx="8"/><path d="M12 9l11 7-11 7z"/></svg></span><span>Searching<b>System</b></span></a>
+    <nav class="tabs"><a href="/">← Saytga qaytish</a><a class="active">📊 Monitoring</a></nav>
+    <div class="status"><span class="dot" id="dot"></span><span id="updated">—</span></div>
+  </header>
+  <main>
+    <form class="card login" id="login" hidden>
+      <h2>Admin token</h2>
+      <input id="token" type="password" placeholder="ADMIN_TOKEN" autocomplete="current-password">
+      <button class="btn primary">Kirish</button>
+      <p class="form-error" id="login-err" hidden></p>
+    </form>
+    <div id="dash" hidden>
+      <section>
+        <h2>Sayt va AI agent (<span id="win"></span>)</h2>
+        <div class="grid" id="web-stats"></div>
+      </section>
+      <section>
+        <h2>Video xizmati (bot backend)</h2>
+        <div class="checks-row" id="checks"></div>
+        <p class="muted" id="backend-err" hidden></p>
+        <div class="grid" id="bot-stats" style="margin-top:.8rem"></div>
+      </section>
+      <section id="hist-wrap" hidden>
+        <h2>Navbat va resurslar tarixi (bot)</h2>
+        <div class="card"><div class="bars" id="hist" title="CPU %"></div></div>
+      </section>
+      <section>
+        <h2>Oxirgi agent sessiyalari</h2>
+        <div class="card tablecard"><table><thead><tr><th>Vaqt</th><th>So'rov</th><th>Holat</th><th>Kesim</th><th>Asbob</th><th>Token</th><th>Davomiylik</th></tr></thead><tbody id="runs"></tbody></table></div>
+      </section>
+      <section>
+        <h2>Bot hodisalari (yuklash, kesish, xatolar)</h2>
+        <div class="card tablecard"><table><thead><tr><th>Vaqt</th><th>Daraja</th><th>Tur</th><th>Xabar</th></tr></thead><tbody id="events"></tbody></table></div>
+      </section>
+    </div>
+  </main>
+<script>
+const $ = (s) => document.querySelector(s);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const num = (n) => n == null ? "—" : Number(n).toLocaleString("uz");
+let token = localStorage.getItem("ss_admin") || new URLSearchParams(location.hash.slice(1)).get("token") || "";
+
+async function get(path) {
+  const r = await fetch(path, { headers: token ? { Authorization: "Bearer " + token } : {} });
+  const d = await r.json().catch(() => ({}));
+  if (r.status === 401 || r.status === 503 && d?.error?.code === "ADMIN_DISABLED") { const e = new Error(d?.error?.message || "Token noto'g'ri"); e.auth = true; throw e; }
+  if (!r.ok) throw new Error(d?.error?.message || "Xato " + r.status);
+  return d;
+}
+const stat = (label, value, cls = "") => `<div class="card stat ${cls}"><div class="v">${esc(value)}</div><div class="l">${esc(label)}</div></div>`;
+
+async function load() {
+  try {
+    const d = await get("/api/admin/overview");
+    $("#login").hidden = true; $("#dash").hidden = false;
+    const w = d.website, a = w.agent, sys = w.system;
+    $("#win").textContent = `oxirgi ${a.window_hours} soat`;
+    const failed = (a.by_status.failed || 0);
+    $("#web-stats").innerHTML = [
+      stat(w.agent_info ? `AI agent · ${w.agent_info.service} · ${w.agent_info.model || "model yo'q"}` : "AI agent",
+           w.agent_available ? "yoqilgan" : "sozlanmagan", w.agent_available ? "good" : "bad"),
+      stat("Hozir ishlayotgan agentlar", w.active_agents),
+      stat("Agent so'rovlari", num(a.runs)),
+      stat("Muvaffaqiyatli", num(a.by_status.done || 0), "good"),
+      stat("Xatolar", num(failed), failed ? "bad" : ""),
+      stat("O'rtacha vaqt", a.avg_duration_ms ? Math.round(a.avg_duration_ms / 1000) + " s" : "—"),
+      stat("Asbob chaqiruvlari", num(a.tool_calls)),
+      stat("AI tokenlari (kirish/chiqish)", `${num(a.input_tokens)} / ${num(a.output_tokens)}`),
+      stat("Keshdan o'qilgan tokenlar", num(a.cache_read_tokens)),
+      stat("CPU", sys.cpu_percent + "%"), stat("RAM", sys.mem_percent + "%"), stat("Disk", sys.disk_percent + "% (" + sys.disk_free_gb + " GB bo'sh)"),
+      stat("Jarayon xotirasi", sys.process_rss_mb + " MB"), stat("Ishlash vaqti", Math.round(sys.uptime_seconds / 60) + " daq"),
+      ...Object.entries(a.errors || {}).map(([k, v]) => stat("Xato: " + k, v, "bad")),
+    ].join("");
+
+    const h = d.backend_health || {};
+    const checks = h.checks || {};
+    $("#checks").innerHTML = `<span class="check ${h.status === "ok" ? "" : "off"}">umumiy: ${esc(h.status || "javob yo'q")}</span>` +
+      Object.entries(checks).map(([k, v]) => `<span class="check ${v.ok ? "" : "off"}">${esc(k)}${k === "workers" && v.online != null ? ": " + v.online : ""}${k === "disk" && v.free_mb ? ": " + Math.round(v.free_mb / 1024) + " GB" : ""}</span>`).join("") +
+      (h.error ? `<span class="check off">${esc(h.error)}</span>` : "");
+    $("#backend-err").hidden = !d.backend_error; $("#backend-err").textContent = d.backend_error || "";
+    const b = d.backend;
+    if (b) {
+      const s = b.stats, q = b.queues || {};
+      $("#bot-stats").innerHTML = [
+        stat("Navbat: search", num(q.search)), stat("Navbat: media", num(q.media)),
+        stat("Faol vazifalar", num(s.jobs_active)), stat("Vazifalar (oyna)", num(s.jobs_window)),
+        stat("Tayyor (oyna)", num(s.jobs_by_status_window?.done || 0), "good"),
+        stat("Xato (oyna)", num(s.jobs_by_status_window?.failed || 0), s.jobs_by_status_window?.failed ? "bad" : ""),
+        stat("O'rtacha kesish", s.avg_job_seconds_window ? s.avg_job_seconds_window + " s" : "—"),
+        stat("O'rtacha qidiruv", s.avg_search_seconds_window ? s.avg_search_seconds_window + " s" : "—"),
+        stat("Qidiruvlar (oyna)", num(s.searches_window)), stat("Indekslangan videolar", num(s.videos_indexed)),
+        stat("Yetkazilgan hajm", ((s.bytes_delivered_window || 0) / 2 ** 20).toFixed(1) + " MB"),
+        stat("Bot CPU / RAM", `${b.system?.cpu_percent ?? "—"}% / ${b.system?.mem_percent ?? "—"}%`),
+        stat("Proksilar", (b.proxies || []).length ? (b.proxies.filter((p) => p.healthy).length + " / " + b.proxies.length + " sog'lom") : "yo'q"),
+        ...Object.entries(s.errors_by_code_window || {}).map(([k, v]) => stat("Xato: " + k, v, "bad")),
+      ].join("");
+      const hist = (b.history || []).slice(-120);
+      $("#hist-wrap").hidden = !hist.length;
+      $("#hist").innerHTML = hist.map((x) => `<span style="height:${Math.max(1, x.cpu)}%" title="${esc(new Date(x.ts).toLocaleString())} · CPU ${x.cpu}% · RAM ${x.mem}% · navbat ${x.queue_media ?? 0}"></span>`).join("");
+    } else {
+      $("#bot-stats").innerHTML = "";
+    }
+    $("#runs").innerHTML = d.runs.map((r) => `<tr><td>${esc(new Date(r.created_at).toLocaleString())}</td><td>${esc(r.prompt.slice(0, 90))}</td>
+      <td><span class="st ${esc(r.status)}">${esc(r.status)}</span>${r.error ? `<div class="muted">${esc(r.error.message)}</div>` : ""}</td>
+      <td>${r.clip_count}</td><td>${r.usage.tool_calls}</td><td>${num(r.usage.tokens)}</td><td>${r.duration_ms ? Math.round(r.duration_ms / 1000) + " s" : "—"}</td></tr>`).join("") || `<tr><td colspan="7" class="muted">Hozircha yo'q</td></tr>`;
+    $("#dot").className = "dot " + (h.status === "ok" && w.agent_available ? "ok" : h.status === "fail" || !h.status ? "err" : "warn");
+    $("#updated").textContent = "yangilandi " + new Date().toLocaleTimeString();
+    get("/api/admin/events?limit=40").then((evs) => {
+      $("#events").innerHTML = (evs || []).map((e) => `<tr><td>${esc(new Date(e.ts).toLocaleString())}</td><td class="lvl-${esc(e.level)}">${esc(e.level)}</td><td>${esc(e.kind)}</td><td>${esc(e.message)}</td></tr>`).join("") || `<tr><td colspan="4" class="muted">Hodisalar yo'q yoki BOT_ADMIN_TOKEN sozlanmagan</td></tr>`;
+    }).catch(() => {});
+  } catch (e) {
+    if (e.auth) { $("#dash").hidden = true; $("#login").hidden = false; if (token) { $("#login-err").hidden = false; $("#login-err").textContent = e.message; } return; }
+    $("#dot").className = "dot err"; $("#updated").textContent = e.message;
+  }
+}
+$("#login").addEventListener("submit", (ev) => { ev.preventDefault(); token = $("#token").value.trim(); localStorage.setItem("ss_admin", token); load(); });
+load();
+setInterval(() => { if (!$("#dash").hidden) load(); }, 10000);
+</script>
+</body>
+</html>

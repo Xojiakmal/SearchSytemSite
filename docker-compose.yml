@@ -1,0 +1,37 @@
+name: searchingsystem-web
+
+# Avval bot stekini ishga tushiring:  (cd ../bot && docker compose up -d --build)
+# Keyin sayt:                         docker compose up -d --build
+# Sayt bot'ning tarmog'iga (searchingsystem_default) ulanadi va unga http://api:8000 orqali murojaat qiladi.
+
+services:
+  web:
+    build: .
+    image: searching-system-web:latest
+    env_file: .env
+    environment:
+      BOT_API_URL: http://api:8000
+      DATA_DIR: /app/data
+    ports:
+      - "${WEB_PORT:-8080}:8080"
+    volumes:
+      - webdata:/app/data
+    networks:
+      - default
+      - bot
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8080/health')"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    restart: unless-stopped
+    extra_hosts:
+      - "host.docker.internal:host-gateway"   # lokal Ollama uchun
+
+networks:
+  bot:
+    name: searchingsystem_default
+    external: true
+
+volumes:
+  webdata:
